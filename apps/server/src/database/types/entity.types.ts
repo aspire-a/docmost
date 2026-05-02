@@ -32,6 +32,11 @@ import {
   Watchers,
   Audit as _Audit,
   Templates,
+  TaskSpaces,
+  TaskSpaceUserPages,
+  ManagedTasks,
+  ManagedTaskAssignees,
+  ManagedTaskAppearances,
 } from './db';
 import { PageEmbeddings } from '@docmost/db/types/embeddings.types';
 
@@ -207,3 +212,32 @@ export type UpdatableAudit = Updateable<Omit<_Audit, 'id'>>;
 export type Template = Selectable<Templates>;
 export type InsertableTemplate = Insertable<Templates>;
 export type UpdatableTemplate = Updateable<Omit<Templates, 'id'>>;
+
+// Task Management
+export type TaskSpace = Selectable<TaskSpaces>;
+export type InsertableTaskSpace = Insertable<TaskSpaces>;
+export type UpdatableTaskSpace = Updateable<Omit<TaskSpaces, 'id'>>;
+
+export type TaskSpaceUserPage = Selectable<TaskSpaceUserPages>;
+export type InsertableTaskSpaceUserPage = Insertable<TaskSpaceUserPages>;
+export type UpdatableTaskSpaceUserPage = Updateable<
+  Omit<TaskSpaceUserPages, 'id'>
+>;
+
+export type ManagedTask = Selectable<ManagedTasks>;
+export type InsertableManagedTask = Insertable<ManagedTasks>;
+export type UpdatableManagedTask = Updateable<Omit<ManagedTasks, 'id'>>;
+
+export type ManagedTaskAssignee = Selectable<ManagedTaskAssignees>;
+export type InsertableManagedTaskAssignee =
+  Insertable<ManagedTaskAssignees>;
+export type UpdatableManagedTaskAssignee = Updateable<
+  Omit<ManagedTaskAssignees, 'id'>
+>;
+
+export type ManagedTaskAppearance = Selectable<ManagedTaskAppearances>;
+export type InsertableManagedTaskAppearance =
+  Insertable<ManagedTaskAppearances>;
+export type UpdatableManagedTaskAppearance = Updateable<
+  Omit<ManagedTaskAppearances, 'id'>
+>;

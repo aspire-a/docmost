@@ -24,6 +24,11 @@ import { NotificationRepo } from '@docmost/db/repos/notification/notification.re
 import { WatcherRepo } from '@docmost/db/repos/watcher/watcher.repo';
 import { FavoriteRepo } from '@docmost/db/repos/favorite/favorite.repo';
 import { TemplateRepo } from '@docmost/db/repos/template/template.repo';
+import { TaskSpaceRepo } from '@docmost/db/repos/task-management/task-space.repo';
+import { TaskSpaceUserPageRepo } from '@docmost/db/repos/task-management/task-space-user-page.repo';
+import { ManagedTaskRepo } from '@docmost/db/repos/task-management/managed-task.repo';
+import { ManagedTaskAssigneeRepo } from '@docmost/db/repos/task-management/managed-task-assignee.repo';
+import { ManagedTaskAppearanceRepo } from '@docmost/db/repos/task-management/managed-task-appearance.repo';
 import { PageListener } from '@docmost/db/listeners/page.listener';
 import { PostgresJSDialect } from 'kysely-postgres-js';
 import * as postgres from 'postgres';
@@ -86,6 +91,11 @@ import { normalizePostgresUrl } from '../common/helpers';
     NotificationRepo,
     WatcherRepo,
     TemplateRepo,
+    TaskSpaceRepo,
+    TaskSpaceUserPageRepo,
+    ManagedTaskRepo,
+    ManagedTaskAssigneeRepo,
+    ManagedTaskAppearanceRepo,
     PageListener,
   ],
   exports: [
@@ -108,6 +118,11 @@ import { normalizePostgresUrl } from '../common/helpers';
     NotificationRepo,
     WatcherRepo,
     TemplateRepo,
+    TaskSpaceRepo,
+    TaskSpaceUserPageRepo,
+    ManagedTaskRepo,
+    ManagedTaskAssigneeRepo,
+    ManagedTaskAppearanceRepo,
   ],
 })
 export class DatabaseModule implements OnApplicationBootstrap {

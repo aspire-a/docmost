@@ -157,7 +157,7 @@ export class SpaceController {
     if (ability.cannot(SpaceCaslAction.Manage, SpaceCaslSubject.Settings)) {
       throw new ForbiddenException();
     }
-    return this.spaceService.updateSpace(updateSpaceDto, workspace.id);
+    return this.spaceService.updateSpace(updateSpaceDto, workspace.id, user.id);
   }
 
   @HttpCode(HttpStatus.OK)

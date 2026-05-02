@@ -24,6 +24,7 @@ import {
   AUDIT_SERVICE,
   IAuditService,
 } from '../../../integrations/audit/audit.service';
+import { TaskSpaceService } from '../../task-management/services/task-space.service';
 
 @Injectable()
 export class SpaceMemberService {
@@ -35,6 +36,7 @@ export class SpaceMemberService {
     private favoriteRepo: FavoriteRepo,
     @InjectKysely() private readonly db: KyselyDB,
     @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
+    private readonly taskSpaceService: TaskSpaceService,
   ) {}
 
   async addUserToSpace(
@@ -55,6 +57,14 @@ export class SpaceMemberService {
       },
       trx,
     );
+    await this.taskSpaceService.handleMembersAdded(
+      {
+        workspaceId,
+        spaceId,
+        userIds: [userId],
+      },
+      trx,
+    );
   }
 
   async addGroupToSpace(
@@ -69,6 +79,14 @@ export class SpaceMemberService {
         groupId: groupId,
         spaceId: spaceId,
         role: role,
+      },
+      trx,
+    );
+    await this.taskSpaceService.handleMembersAdded(
+      {
+        workspaceId,
+        spaceId,
+        userIds: await this.groupUserRepo.getUserIdsByGroupId(groupId),
       },
       trx,
     );
@@ -171,7 +189,30 @@ export class SpaceMemberService {
     const membersToAdd = [...usersToAdd, ...groupsToAdd];
 
     if (membersToAdd.length > 0) {
-      await this.spaceMemberRepo.insertSpaceMember(membersToAdd);
+      const affectedUserIds = new Set<string>();
+      for (const user of validUsers) {
+        affectedUserIds.add(user.id);
+      }
+      for (const group of validGroups) {
+        const groupUserIds = await this.groupUserRepo.getUserIdsByGroupId(
+          group.id,
+        );
+        groupUserIds.forEach((userId) => affectedUserIds.add(userId));
+      }
+
+      await executeTx(this.db, async (trx) => {
+        await this.spaceMemberRepo.insertSpaceMember(membersToAdd, trx);
+
+        await this.taskSpaceService.handleMembersAdded(
+          {
+            workspaceId,
+            spaceId: dto.spaceId,
+            userIds: Array.from(affectedUserIds),
+            actorId: authUser.id,
+          },
+          trx,
+        );
+      });
 
       // Audit log for each member added
       for (const user of validUsers) {
@@ -279,6 +320,15 @@ export class SpaceMemberService {
         affectedUserIds,
         dto.spaceId,
         { trx },
+      );
+
+      await this.taskSpaceService.handleMembersRemoved(
+        {
+          workspaceId,
+          spaceId: dto.spaceId,
+          userIds: affectedUserIds,
+        },
+        trx,
       );
     });
 

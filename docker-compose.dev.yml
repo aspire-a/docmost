@@ -1,0 +1,25 @@
+services:
+  db:
+    image: postgres:18
+    container_name: docmost-dev-db
+    environment:
+      POSTGRES_DB: docmost
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+    ports:
+      - "5432:5432"
+    volumes:
+      - docmost_dev_db:/var/lib/postgresql
+
+  redis:
+    image: redis:8
+    container_name: docmost-dev-redis
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - docmost_dev_redis:/data
+
+volumes:
+  docmost_dev_db:
+  docmost_dev_redis:

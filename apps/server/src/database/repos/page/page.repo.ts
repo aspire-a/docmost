@@ -16,6 +16,7 @@ import { jsonArrayFrom, jsonObjectFrom } from 'kysely/helpers/postgres';
 import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { EventName } from '../../../common/events/event.contants';
+import { generateJitteredKeyBetween } from 'fractional-indexing-jittered';
 
 @Injectable()
 export class PageRepo {
@@ -148,6 +149,44 @@ export class PageRepo {
     });
 
     return result;
+  }
+
+  async nextPagePosition(
+    spaceId: string,
+    parentPageId?: string | null,
+    trx?: KyselyTransaction,
+  ) {
+    let pagePosition: string;
+
+    const lastPageQuery = dbOrTx(this.db, trx)
+      .selectFrom('pages')
+      .select(['position'])
+      .where('spaceId', '=', spaceId)
+      .where('deletedAt', 'is', null)
+      .orderBy('position', (ob) => ob.collate('C').desc())
+      .limit(1);
+
+    if (parentPageId) {
+      const lastPage = await lastPageQuery
+        .where('parentPageId', '=', parentPageId)
+        .executeTakeFirst();
+
+      pagePosition = generateJitteredKeyBetween(
+        lastPage?.position ?? null,
+        null,
+      );
+    } else {
+      const lastPage = await lastPageQuery
+        .where('parentPageId', 'is', null)
+        .executeTakeFirst();
+
+      pagePosition = generateJitteredKeyBetween(
+        lastPage?.position ?? null,
+        null,
+      );
+    }
+
+    return pagePosition;
   }
 
   async deletePage(pageId: string): Promise<void> {

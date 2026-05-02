@@ -40,6 +40,7 @@ import {
   Status,
   addUniqueIdsToDoc,
   htmlToMarkdown,
+  ManagedTaskMetadata,
 } from '@docmost/editor-ext';
 import { generateText, getSchema, JSONContent } from '@tiptap/core';
 import { generateHTML, generateJSON } from '../common/helpers/prosemirror/html';
@@ -68,6 +69,7 @@ export const tiptapExtensions = [
   TaskItem.configure({
     nested: true,
   }),
+  ManagedTaskMetadata,
   LinkExtension,
   Superscript,
   SubScript,

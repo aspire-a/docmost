@@ -9,7 +9,7 @@ import {
   UpdatableSpaceMember,
 } from '@docmost/db/types/entity.types';
 import { PaginationOptions } from '../../pagination/pagination-options';
-import { MemberInfo, UserSpaceRole } from './types';
+import { MemberInfo, SpaceAccessUser, UserSpaceRole } from './types';
 import { executeWithCursorPagination } from '@docmost/db/pagination/cursor-pagination';
 import { GroupRepo } from '@docmost/db/repos/group/group.repo';
 import { SpaceRepo } from '@docmost/db/repos/space/space.repo';
@@ -238,16 +238,18 @@ export class SpaceMemberRepo {
   async getUserIdsWithSpaceAccess(
     userIds: string[],
     spaceId: string,
+    trx?: KyselyTransaction,
   ): Promise<Set<string>> {
     if (userIds.length === 0) return new Set();
 
-    const rows = await this.db
+    const db = dbOrTx(this.db, trx);
+    const rows = await db
       .selectFrom('spaceMembers')
       .select('userId')
       .where('userId', 'in', userIds)
       .where('spaceId', '=', spaceId)
       .unionAll(
-        this.db
+        db
           .selectFrom('spaceMembers')
           .innerJoin('groupUsers', 'groupUsers.groupId', 'spaceMembers.groupId')
           .select('groupUsers.userId')
@@ -257,6 +259,36 @@ export class SpaceMemberRepo {
       .execute();
 
     return new Set(rows.map((r) => r.userId));
+  }
+
+  async getUsersWithSpaceAccess(
+    spaceId: string,
+    workspaceId: string,
+    trx?: KyselyTransaction,
+  ): Promise<SpaceAccessUser[]> {
+    const db = dbOrTx(this.db, trx);
+    const directUsers = db
+      .selectFrom('spaceMembers')
+      .innerJoin('users', 'users.id', 'spaceMembers.userId')
+      .select(['users.id as id', 'users.name as name', 'users.email as email'])
+      .where('spaceMembers.spaceId', '=', spaceId)
+      .where('spaceMembers.userId', 'is not', null)
+      .where('users.workspaceId', '=', workspaceId)
+      .where('users.deletedAt', 'is', null)
+      .where('users.deactivatedAt', 'is', null);
+
+    const groupUsers = db
+      .selectFrom('spaceMembers')
+      .innerJoin('groupUsers', 'groupUsers.groupId', 'spaceMembers.groupId')
+      .innerJoin('users', 'users.id', 'groupUsers.userId')
+      .select(['users.id as id', 'users.name as name', 'users.email as email'])
+      .where('spaceMembers.spaceId', '=', spaceId)
+      .where('spaceMembers.groupId', 'is not', null)
+      .where('users.workspaceId', '=', workspaceId)
+      .where('users.deletedAt', 'is', null)
+      .where('users.deactivatedAt', 'is', null);
+
+    return directUsers.union(groupUsers).orderBy('name', 'asc').execute();
   }
 
   async getSpaceIdsByGroupId(groupId: string): Promise<string[]> {

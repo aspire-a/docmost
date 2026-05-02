@@ -29,6 +29,7 @@ import {
   AUDIT_SERVICE,
   IAuditService,
 } from '../../../integrations/audit/audit.service';
+import { TaskSpaceService } from '../../task-management/services/task-space.service';
 
 @Injectable()
 export class SpaceService {
@@ -41,6 +42,7 @@ export class SpaceService {
     @InjectKysely() private readonly db: KyselyDB,
     @InjectQueue(QueueName.ATTACHMENT_QUEUE) private attachmentQueue: Queue,
     @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
+    private readonly taskSpaceService: TaskSpaceService,
   ) {}
 
   async createSpace(
@@ -120,6 +122,7 @@ export class SpaceService {
   async updateSpace(
     updateSpaceDto: UpdateSpaceDto,
     workspaceId: string,
+    actorId?: string,
   ): Promise<Space> {
     if (updateSpaceDto?.slug) {
       const slugExists = await this.spaceRepo.slugExists(
@@ -209,6 +212,32 @@ export class SpaceService {
           workspaceId,
           'allowViewerComments',
           updateSpaceDto.allowViewerComments,
+          trx,
+        );
+      }
+
+      if (typeof updateSpaceDto.taskManagement?.enabled !== 'undefined') {
+        const taskManagementEnabled = updateSpaceDto.taskManagement.enabled;
+        const prev = settingsBefore?.taskManagement?.enabled ?? false;
+        if (prev !== taskManagementEnabled) {
+          before.taskManagementEnabled = prev;
+          after.taskManagementEnabled = taskManagementEnabled;
+        }
+
+        await this.spaceRepo.updateTaskManagementSettings(
+          updateSpaceDto.spaceId,
+          workspaceId,
+          taskManagementEnabled,
+          trx,
+        );
+
+        await this.taskSpaceService.setTaskManagementEnabled(
+          {
+            workspaceId,
+            spaceId: updateSpaceDto.spaceId,
+            enabled: taskManagementEnabled,
+            actorId,
+          },
           trx,
         );
       }

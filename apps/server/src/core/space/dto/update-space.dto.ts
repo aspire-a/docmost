@@ -1,6 +1,19 @@
 import { PartialType } from '@nestjs/mapped-types';
 import { CreateSpaceDto } from './create-space.dto';
-import { IsBoolean, IsNotEmpty, IsOptional, IsString, IsUUID } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  IsBoolean,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUUID,
+  ValidateNested,
+} from 'class-validator';
+
+export class UpdateSpaceTaskManagementDto {
+  @IsBoolean()
+  enabled: boolean;
+}
 
 export class UpdateSpaceDto extends PartialType(CreateSpaceDto) {
   @IsString()
@@ -15,4 +28,9 @@ export class UpdateSpaceDto extends PartialType(CreateSpaceDto) {
   @IsOptional()
   @IsBoolean()
   allowViewerComments: boolean;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => UpdateSpaceTaskManagementDto)
+  taskManagement?: UpdateSpaceTaskManagementDto;
 }

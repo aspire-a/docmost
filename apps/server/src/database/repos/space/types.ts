@@ -3,6 +3,12 @@ export interface UserSpaceRole {
   role: string;
 }
 
+export interface SpaceAccessUser {
+  id: string;
+  name: string | null;
+  email: string;
+}
+
 interface SpaceUserInfo {
   id: string;
   name: string;

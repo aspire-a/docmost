@@ -52,6 +52,7 @@ import {
   Columns,
   Column,
   Status,
+  ManagedTaskMetadata,
 } from "@docmost/editor-ext";
 import {
   randomElement,
@@ -201,6 +202,7 @@ export const mainExtensions = [
   TaskItem.configure({
     nested: true,
   }),
+  ManagedTaskMetadata,
   LinkExtension.configure({
     openOnClick: false,
   }).extend({

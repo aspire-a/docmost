@@ -133,6 +133,27 @@ export class SpaceRepo {
       .executeTakeFirst();
   }
 
+  async updateTaskManagementSettings(
+    spaceId: string,
+    workspaceId: string,
+    enabled: boolean,
+    trx?: KyselyTransaction,
+  ) {
+    const db = dbOrTx(this.db, trx);
+    return db
+      .updateTable('spaces')
+      .set({
+        settings: sql`COALESCE(settings, '{}'::jsonb)
+          || jsonb_build_object('taskManagement', COALESCE(settings->'taskManagement', '{}'::jsonb)
+          || jsonb_build_object('enabled', ${sql.lit(enabled)}))`,
+        updatedAt: new Date(),
+      })
+      .where('id', '=', spaceId)
+      .where('workspaceId', '=', workspaceId)
+      .returningAll()
+      .executeTakeFirst();
+  }
+
   async insertSpace(
     insertableSpace: InsertableSpace,
     trx?: KyselyTransaction,
