@@ -68,6 +68,17 @@ export interface IPageUpdateNotificationJob {
   actorIds: string[];
 }
 
+export interface ITaskPageSyncJob {
+  pageId: string;
+  workspaceId: string;
+  spaceId: string;
+  taskSpaceId?: string;
+  actorId?: string;
+  origin?: string;
+  reason?: string;
+  persistedAt?: string;
+}
+
 export interface IPermissionGrantedNotificationJob {
   userIds: string[];
   pageId: string;

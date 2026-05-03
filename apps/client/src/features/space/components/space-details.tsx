@@ -18,6 +18,7 @@ import {
   ResponsiveSettingsControl,
   ResponsiveSettingsRow,
 } from "@/components/ui/responsive-settings-row.tsx";
+import TaskManagementToggle from "@/features/space/components/task-management-toggle.tsx";
 
 
 interface SpaceDetailsProps {
@@ -90,6 +91,10 @@ export default function SpaceDetails({ spaceId, readOnly }: SpaceDetailsProps) {
 
           {!readOnly && (
             <>
+              <Divider my="lg" />
+
+              <TaskManagementToggle space={space} />
+
               <Divider my="lg" />
 
               <ResponsiveSettingsRow>

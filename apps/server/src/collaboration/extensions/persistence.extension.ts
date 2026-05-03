@@ -32,6 +32,7 @@ import {
   HISTORY_FAST_THRESHOLD,
   HISTORY_INTERVAL,
 } from '../constants';
+import { TaskPageSyncSchedulerService } from '../../core/task-management/services/task-page-sync-scheduler.service';
 
 @Injectable()
 export class PersistenceExtension implements Extension {
@@ -45,6 +46,7 @@ export class PersistenceExtension implements Extension {
     @InjectQueue(QueueName.HISTORY_QUEUE) private historyQueue: Queue,
     @InjectQueue(QueueName.NOTIFICATION_QUEUE) private notificationQueue: Queue,
     private readonly collabHistory: CollabHistoryService,
+    private readonly taskPageSyncScheduler: TaskPageSyncSchedulerService,
   ) {}
 
   async onLoadDocument(data: onLoadDocumentPayload) {
@@ -110,6 +112,7 @@ export class PersistenceExtension implements Extension {
     }
 
     let page: Page = null;
+    let pageUpdated = false;
     const editingUserIds = this.consumeContributors(documentName);
 
     try {
@@ -151,6 +154,7 @@ export class PersistenceExtension implements Extension {
           pageId,
           trx,
         );
+        pageUpdated = true;
 
         this.logger.debug(`Page updated: ${pageId} - SlugId: ${page.slugId}`);
       });
@@ -187,6 +191,10 @@ export class PersistenceExtension implements Extension {
       });
 
       await this.enqueuePageHistory(page);
+
+      if (pageUpdated) {
+        await this.enqueueTaskPageSync(page, context?.user?.id);
+      }
     }
   }
 
@@ -228,5 +236,27 @@ export class PersistenceExtension implements Extension {
       { pageId: page.id } as IPageHistoryJob,
       { jobId: page.id, delay },
     );
+  }
+
+  private async enqueueTaskPageSync(
+    page: Page,
+    actorId?: string,
+  ): Promise<void> {
+    try {
+      await this.taskPageSyncScheduler.schedulePersistedPageSync({
+        pageId: page.id,
+        workspaceId: page.workspaceId,
+        spaceId: page.spaceId,
+        actorId,
+        origin: 'persistence:onStoreDocument',
+        reason: 'page-content-persisted',
+        persistedAt: new Date(),
+      });
+    } catch (err) {
+      this.logger.error(
+        `Failed to queue task page sync for ${page.id}: ${err?.['message']}`,
+        err,
+      );
+    }
   }
 }

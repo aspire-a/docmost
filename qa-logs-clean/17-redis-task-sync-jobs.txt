@@ -1,0 +1,34 @@
+### bull:{task-sync-queue}:task-page-sync:019dedb4-ab89-7014-876b-b7e1578b77fc:019dedb4-ab9e-71b6-a7d0-66c054730f3f
+hash
+timestamp
+1777809737080
+name
+task-page-sync
+delay
+0
+data
+{"pageId":"019dedb4-ab9e-71b6-a7d0-66c054730f3f","workspaceId":"019ddfc9-feac-7a7b-b144-6ed01de76ff7","spaceId":"019dedb4-90f1-7506-9380-9157c6a5426c","taskSpaceId":"019dedb4-ab89-7014-876b-b7e1578b77fc","actorId":"019ddfc9-fe9b-7158-942b-27a453d673fb","origin":"persistence:onStoreDocument","reason":"page-content-persisted","persistedAt":"2026-05-03T12:02:17.076Z"}
+priority
+0
+opts
+{"jobId":"task-page-sync:019dedb4-ab89-7014-876b-b7e1578b77fc:019dedb4-ab9e-71b6-a7d0-66c054730f3f","removeOnComplete":true,"removeOnFail":true,"attempts":3}
+
+### bull:{task-sync-queue}:task-page-sync:019dedb4-ab89-7014-876b-b7e1578b77fc:019dedb4-ab91-799a-a55d-048e906f77b6
+hash
+timestamp
+1777809599734
+name
+task-page-sync
+ats
+1
+processedOn
+1777809599735
+delay
+0
+data
+{"pageId":"019dedb4-ab91-799a-a55d-048e906f77b6","workspaceId":"019ddfc9-feac-7a7b-b144-6ed01de76ff7","spaceId":"019dedb4-90f1-7506-9380-9157c6a5426c","taskSpaceId":"019dedb4-ab89-7014-876b-b7e1578b77fc","actorId":"019ddfc9-fe9b-7158-942b-27a453d673fb","origin":"persistence:onStoreDocument","reason":"page-content-persisted","persistedAt":"2026-05-03T11:59:59.730Z"}
+priority
+0
+opts
+{"jobId":"task-page-sync:019dedb4-ab89-7014-876b-b7e1578b77fc:019dedb4-ab91-799a-a55d-048e906f77b6","removeOnComplete":true,"removeOnFail":true,"attempts":3}
+

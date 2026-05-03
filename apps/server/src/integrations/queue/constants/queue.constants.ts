@@ -9,6 +9,7 @@ export enum QueueName {
   HISTORY_QUEUE = '{history-queue}',
   NOTIFICATION_QUEUE = '{notification-queue}',
   AUDIT_QUEUE = '{audit-queue}',
+  TASK_SYNC_QUEUE = '{task-sync-queue}',
 }
 
 export enum QueueJob {
@@ -83,4 +84,6 @@ export enum QueueJob {
 
   PDF_EXPORT_TASK = 'pdf-export-task',
   PDF_EXPORT_CLEANUP = 'pdf-export-cleanup',
+
+  TASK_PAGE_SYNC = 'task-page-sync',
 }

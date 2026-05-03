@@ -11,6 +11,7 @@ import {
   IChangeSpaceMemberRole,
   IRemoveSpaceMember,
   ISpace,
+  IUpdateSpace,
 } from "@/features/space/types/space.types";
 import {
   addSpaceMember,
@@ -111,24 +112,62 @@ export function useUpdateSpaceMutation() {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
 
-  return useMutation<ISpace, Error, Partial<ISpace>>({
+  return useMutation<ISpace, Error, IUpdateSpace>({
     mutationFn: (data) => updateSpace(data),
     onSuccess: (data, variables) => {
       notifications.show({ message: t("Space updated successfully") });
 
-      const space = queryClient.getQueryData([
+      const space = queryClient.getQueryData<ISpace>([
         "space",
         variables.spaceId,
-      ]) as ISpace;
-      if (space) {
-        const updatedSpace = { ...space, ...data };
-        queryClient.setQueryData(["space", variables.spaceId], updatedSpace);
-        queryClient.setQueryData(["space", data.slug], updatedSpace);
-      }
+      ]);
+      const updatedSpace = space ? { ...space, ...data } : data;
+
+      queryClient.setQueryData(["space", variables.spaceId], updatedSpace);
+      queryClient.setQueryData(["space", data.id], updatedSpace);
+      queryClient.setQueryData(["space", data.slug], updatedSpace);
 
       queryClient.invalidateQueries({
         queryKey: ["spaces"],
       });
+
+      if (typeof variables.taskManagement?.enabled !== "undefined") {
+        queryClient.invalidateQueries({
+          queryKey: ["space", variables.spaceId],
+        });
+        queryClient.invalidateQueries({
+          queryKey: ["space", data.id],
+        });
+        queryClient.invalidateQueries({
+          queryKey: ["space", data.slug],
+        });
+        queryClient.invalidateQueries({
+          queryKey: ["root-sidebar-pages", data.id],
+        });
+        queryClient.invalidateQueries({
+          predicate: (query) => {
+            if (query.queryKey[0] !== "sidebar-pages") {
+              return false;
+            }
+
+            const params = query.queryKey[1] as { spaceId?: string } | undefined;
+            return params?.spaceId === data.id;
+          },
+        });
+        queryClient.invalidateQueries({
+          queryKey: ["recent-changes", data.id],
+        });
+        queryClient.invalidateQueries({
+          predicate: (query) => {
+            if (query.queryKey[0] !== "pages-created-by-user") {
+              return false;
+            }
+
+            const params = query.queryKey[1] as { spaceId?: string } | undefined;
+            return params?.spaceId === data.id;
+          },
+        });
+      }
     },
     onError: (error) => {
       const errorMessage = error["response"]?.data?.message;

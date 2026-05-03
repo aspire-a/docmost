@@ -13,9 +13,28 @@ export interface ISpaceCommentsSettings {
   allowViewerComments?: boolean;
 }
 
+export interface ISpaceTaskManagementSettings {
+  enabled?: boolean;
+}
+
 export interface ISpaceSettings {
   sharing?: ISpaceSharingSettings;
   comments?: ISpaceCommentsSettings;
+  taskManagement?: ISpaceTaskManagementSettings;
+}
+
+export interface IUpdateSpaceTaskManagementSettings {
+  enabled: boolean;
+}
+
+export interface IUpdateSpace {
+  spaceId: string;
+  name?: string;
+  description?: string;
+  slug?: string;
+  disablePublicSharing?: boolean;
+  allowViewerComments?: boolean;
+  taskManagement?: IUpdateSpaceTaskManagementSettings;
 }
 
 export interface ISpace {

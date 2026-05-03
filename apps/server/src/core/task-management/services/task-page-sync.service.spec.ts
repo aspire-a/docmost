@@ -4,9 +4,17 @@ jest.mock('../../../collaboration/collaboration.gateway', () => ({
   CollaborationGateway: class {},
 }));
 
+let mockInTransaction = false;
+
 jest.mock('@docmost/db/utils', () => ({
-  executeTx: async (_db: unknown, cb: (trx: unknown) => Promise<void>) =>
-    cb('trx'),
+  executeTx: async (_db: unknown, cb: (trx: unknown) => Promise<void>) => {
+    mockInTransaction = true;
+    try {
+      return await cb('trx');
+    } finally {
+      mockInTransaction = false;
+    }
+  },
 }));
 
 jest.mock('uuid', () => ({
@@ -102,6 +110,7 @@ describe('TaskPageSyncService', () => {
     update: jest.Mock;
   };
   let managedTaskAppearanceRepo: {
+    findActiveByPageId: jest.Mock;
     findActiveByTaskPageAndOrigin: jest.Mock;
     findActiveByTaskId: jest.Mock;
     insert: jest.Mock;
@@ -165,6 +174,7 @@ describe('TaskPageSyncService', () => {
       update: jest.fn().mockResolvedValue({}),
     };
     managedTaskAppearanceRepo = {
+      findActiveByPageId: jest.fn().mockResolvedValue([]),
       findActiveByTaskPageAndOrigin: jest.fn().mockResolvedValue(undefined),
       findActiveByTaskId: jest.fn().mockResolvedValue([]),
       insert: jest.fn().mockResolvedValue({ id: 'appearance-id' }),
@@ -468,6 +478,36 @@ describe('TaskPageSyncService', () => {
     );
   });
 
+  it('runs assigned page mutations after the assignment transaction commits', async () => {
+    taskPageMutationService.readPageDocument.mockResolvedValue(
+      doc([
+        taskItem([text('Assigned task '), userMention('assignee-id')], {
+          managedTaskId: 'task-id',
+          managedTaskSpaceId: 'task-space-id',
+          managedTaskOrigin: 'open',
+          sourcePageId: 'open-page-id',
+        }),
+      ]),
+    );
+    taskPageMutationService.upsertAssignedTaskAppearance.mockImplementation(
+      async () => {
+        expect(mockInTransaction).toBe(false);
+        return { changed: true, appliedUpdateCount: 1, doc: doc([]) };
+      },
+    );
+
+    const result = await service.syncOpenTasksAssignments({
+      taskSpaceId: 'task-space-id',
+      pageId: 'open-page-id',
+      actorId: 'actor-id',
+    });
+
+    expect(result.appearanceMutationCount).toBe(1);
+    expect(
+      taskPageMutationService.upsertAssignedTaskAppearance,
+    ).toHaveBeenCalledTimes(1);
+  });
+
   it('non-final mention does not assign', async () => {
     managedTaskRepo.findById.mockResolvedValue({
       id: 'task-id',
@@ -620,7 +660,6 @@ describe('TaskPageSyncService', () => {
     expect(managedTaskAppearanceRepo.update).toHaveBeenCalledWith(
       'old-appearance-id',
       expect.objectContaining({ removedAt: expect.any(Date) }),
-      'trx',
     );
   });
 
@@ -1258,6 +1297,64 @@ describe('TaskPageSyncService', () => {
     );
   });
 
+  it('runs completion page mutations after the completion transaction commits', async () => {
+    taskPageMutationService.readPageDocument.mockResolvedValue(
+      doc([
+        taskItem([text('Done task '), userMention('assignee-id')], {
+          checked: true,
+          managedTaskId: 'task-id',
+          managedTaskSpaceId: 'task-space-id',
+          managedTaskOrigin: 'open',
+          sourcePageId: 'open-page-id',
+        }),
+      ]),
+    );
+    managedTaskRepo.findById.mockResolvedValue({
+      id: 'task-id',
+      taskSpaceId: 'task-space-id',
+      workspaceId: 'workspace-id',
+      spaceId: 'space-id',
+      openPageId: 'open-page-id',
+      currentAssigneeUserId: 'assignee-id',
+      status: 'open',
+      taskItemJson: taskItem([text('Done task')]),
+      completedAt: null,
+      completedById: null,
+    });
+    managedTaskAssigneeRepo.findActiveByTaskId.mockResolvedValue({
+      id: 'assignee-row-id',
+      taskId: 'task-id',
+      userId: 'assignee-id',
+      status: 'active',
+    });
+    managedTaskAppearanceRepo.findActiveByTaskId.mockResolvedValue([]);
+    managedTaskAppearanceRepo.insert.mockResolvedValue({
+      id: 'completed-appearance-id',
+      taskId: 'task-id',
+      pageId: 'completed-page-id',
+      userId: 'assignee-id',
+      origin: 'completed',
+      appearanceTaskItemJson: null,
+    });
+    taskPageMutationService.upsertCompletedTaskAppearance.mockImplementation(
+      async () => {
+        expect(mockInTransaction).toBe(false);
+        return { changed: true, appliedUpdateCount: 1, doc: doc([]) };
+      },
+    );
+
+    const result = await service.completeCheckedTasksForOpenTasksPage({
+      taskSpaceId: 'task-space-id',
+      pageId: 'open-page-id',
+      actorId: 'actor-id',
+    });
+
+    expect(result.appearanceMutationCount).toBe(1);
+    expect(
+      taskPageMutationService.upsertCompletedTaskAppearance,
+    ).toHaveBeenCalledTimes(1);
+  });
+
   it('completes a checked assigned user-page appearance', async () => {
     taskPageMutationService.readPageDocument.mockResolvedValue(
       doc([
@@ -1349,7 +1446,51 @@ describe('TaskPageSyncService', () => {
     );
   });
 
-  it('does not duplicate completed appearances when completion is re-run for an already completed task', async () => {
+  it('marks stale assigned appearances removed when the source item was already removed', async () => {
+    taskPageMutationService.readPageDocument.mockResolvedValue(doc([]));
+    managedTaskAppearanceRepo.findActiveByPageId.mockResolvedValue([
+      {
+        id: 'assigned-appearance-id',
+        taskId: 'task-id',
+        pageId: 'user-page-id',
+        origin: 'assigned',
+      },
+    ]);
+    managedTaskRepo.findById.mockResolvedValue({
+      id: 'task-id',
+      taskSpaceId: 'task-space-id',
+      workspaceId: 'workspace-id',
+      spaceId: 'space-id',
+      status: 'completed',
+    });
+    taskPageMutationService.removeAssignedTaskAppearances.mockImplementation(
+      async () => {
+        expect(mockInTransaction).toBe(false);
+        return { changed: false, appliedUpdateCount: 0, doc: doc([]) };
+      },
+    );
+
+    const result = await service.completeCheckedTasksForAssignedUserPage({
+      taskSpaceId: 'task-space-id',
+      pageId: 'user-page-id',
+      actorId: 'actor-id',
+    });
+
+    expect(result.changed).toBe(true);
+    expect(taskPageMutationService.removeAssignedTaskAppearances).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pageId: 'user-page-id',
+        managedTaskId: 'task-id',
+        managedTaskAppearanceId: 'assigned-appearance-id',
+      }),
+    );
+    expect(managedTaskAppearanceRepo.update).toHaveBeenCalledWith(
+      'assigned-appearance-id',
+      expect.objectContaining({ removedAt: expect.any(Date) }),
+    );
+  });
+
+  it('repairs stale checked source appearances without duplicating completed appearances', async () => {
     taskPageMutationService.readPageDocument.mockResolvedValue(
       doc([
         taskItem([text('Already completed')], {
@@ -1368,6 +1509,14 @@ describe('TaskPageSyncService', () => {
       status: 'completed',
       currentAssigneeUserId: 'assignee-id',
     });
+    managedTaskAppearanceRepo.findActiveByTaskPageAndOrigin.mockResolvedValue({
+      id: 'completed-appearance-id',
+      taskId: 'task-id',
+      pageId: 'completed-page-id',
+      userId: 'assignee-id',
+      origin: 'completed',
+      appearanceTaskItemJson: null,
+    });
 
     const result = await service.completeCheckedTasksForOpenTasksPage({
       taskSpaceId: 'task-space-id',
@@ -1375,13 +1524,56 @@ describe('TaskPageSyncService', () => {
     });
 
     expect(result).toMatchObject({
-      completedCount: 0,
+      completedCount: 1,
       skippedCompletionCount: 0,
       appearanceMutationCount: 0,
     });
-    expect(managedTaskRepo.update).not.toHaveBeenCalled();
     expect(managedTaskAppearanceRepo.insert).not.toHaveBeenCalled();
-    expect(taskPageMutationService.upsertCompletedTaskAppearance).not.toHaveBeenCalled();
+    expect(taskPageMutationService.upsertCompletedTaskAppearance).toHaveBeenCalled();
+  });
+
+  it('marks stale Open Tasks appearances removed when the source item was already removed', async () => {
+    taskPageMutationService.readPageDocument.mockResolvedValue(doc([]));
+    managedTaskAppearanceRepo.findActiveByPageId.mockResolvedValue([
+      {
+        id: 'open-appearance-id',
+        taskId: 'task-id',
+        pageId: 'open-page-id',
+        origin: 'open',
+      },
+    ]);
+    managedTaskRepo.findById.mockResolvedValue({
+      id: 'task-id',
+      taskSpaceId: 'task-space-id',
+      workspaceId: 'workspace-id',
+      spaceId: 'space-id',
+      status: 'completed',
+    });
+    taskPageMutationService.removeManagedTaskAppearances.mockImplementation(
+      async () => {
+        expect(mockInTransaction).toBe(false);
+        return { changed: false, appliedUpdateCount: 0, doc: doc([]) };
+      },
+    );
+
+    const result = await service.completeCheckedTasksForOpenTasksPage({
+      taskSpaceId: 'task-space-id',
+      pageId: 'open-page-id',
+      actorId: 'actor-id',
+    });
+
+    expect(result.changed).toBe(true);
+    expect(taskPageMutationService.removeManagedTaskAppearances).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pageId: 'open-page-id',
+        managedTaskId: 'task-id',
+        origin: 'open',
+      }),
+    );
+    expect(managedTaskAppearanceRepo.update).toHaveBeenCalledWith(
+      'open-appearance-id',
+      expect.objectContaining({ removedAt: expect.any(Date) }),
+    );
   });
 
   it('missing assigned appearance does not block completion from Open Tasks', async () => {
@@ -1744,7 +1936,6 @@ describe('TaskPageSyncService', () => {
     expect(managedTaskAppearanceRepo.update).toHaveBeenCalledWith(
       'completed-appearance-id',
       expect.objectContaining({ removedAt: expect.any(Date) }),
-      'trx',
     );
     expect(taskPageMutationService.upsertOpenTaskAppearance).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -1771,6 +1962,134 @@ describe('TaskPageSyncService', () => {
           }),
         }),
       }),
+    );
+  });
+
+  it('runs restore page mutations after the restore transaction commits', async () => {
+    taskPageMutationService.readPageDocument.mockResolvedValue(
+      doc([
+        taskItem([text('Restore task')], {
+          checked: false,
+          managedTaskId: 'task-id',
+          managedTaskSpaceId: 'task-space-id',
+          managedTaskOrigin: 'completed',
+          assignedUserId: 'assignee-id',
+          managedTaskAppearanceId: 'completed-appearance-id',
+          sourcePageId: 'open-page-id',
+        }),
+      ]),
+    );
+    managedTaskRepo.findById.mockResolvedValue({
+      id: 'task-id',
+      taskSpaceId: 'task-space-id',
+      workspaceId: 'workspace-id',
+      spaceId: 'space-id',
+      openPageId: 'open-page-id',
+      currentAssigneeUserId: 'assignee-id',
+      status: 'completed',
+      taskItemJson: taskItem([text('Canonical restore task')]),
+      completedAt: new Date('2026-05-01T00:00:00.000Z'),
+      completedById: 'actor-id',
+      deletedAt: null,
+    });
+    managedTaskAssigneeRepo.findActiveByTaskId.mockResolvedValue(undefined);
+    managedTaskAppearanceRepo.findActiveByTaskPageAndOrigin.mockImplementation(
+      async (input: { origin: string }) =>
+        input.origin === 'completed'
+          ? {
+              id: 'completed-appearance-id',
+              taskId: 'task-id',
+              pageId: 'completed-page-id',
+              userId: 'assignee-id',
+              origin: 'completed',
+              appearanceTaskItemJson: null,
+            }
+          : undefined,
+    );
+    managedTaskAppearanceRepo.findActiveByTaskId.mockResolvedValue([]);
+    managedTaskAppearanceRepo.insert.mockImplementation(async (input: any) => ({
+      id: `${input.origin}-appearance-id`,
+      ...input,
+      appearanceTaskItemJson: null,
+    }));
+    taskPageMutationService.upsertOpenTaskAppearance.mockImplementation(
+      async () => {
+        expect(mockInTransaction).toBe(false);
+        return { changed: true, appliedUpdateCount: 1, doc: doc([]) };
+      },
+    );
+    taskPageMutationService.upsertAssignedTaskAppearance.mockImplementation(
+      async () => {
+        expect(mockInTransaction).toBe(false);
+        return { changed: true, appliedUpdateCount: 1, doc: doc([]) };
+      },
+    );
+    taskPageMutationService.removeManagedTaskAppearances.mockImplementation(
+      async () => {
+        expect(mockInTransaction).toBe(false);
+        return { changed: true, appliedUpdateCount: 1, doc: doc([]) };
+      },
+    );
+
+    const result = await service.restoreUncheckedTasksForCompletedTasksPage({
+      taskSpaceId: 'task-space-id',
+      pageId: 'completed-page-id',
+      actorId: 'actor-id',
+    });
+
+    expect(result.appearanceMutationCount).toBe(3);
+    expect(taskPageMutationService.upsertOpenTaskAppearance).toHaveBeenCalled();
+    expect(
+      taskPageMutationService.upsertAssignedTaskAppearance,
+    ).toHaveBeenCalled();
+    expect(
+      taskPageMutationService.removeManagedTaskAppearances,
+    ).toHaveBeenCalled();
+  });
+
+  it('marks stale Completed Tasks appearances removed when the source item was already removed', async () => {
+    taskPageMutationService.readPageDocument.mockResolvedValue(doc([]));
+    managedTaskAppearanceRepo.findActiveByPageId.mockResolvedValue([
+      {
+        id: 'completed-appearance-id',
+        taskId: 'task-id',
+        pageId: 'completed-page-id',
+        userId: 'assignee-id',
+        origin: 'completed',
+      },
+    ]);
+    managedTaskRepo.findById.mockResolvedValue({
+      id: 'task-id',
+      taskSpaceId: 'task-space-id',
+      workspaceId: 'workspace-id',
+      spaceId: 'space-id',
+      status: 'open',
+      deletedAt: null,
+    });
+    taskPageMutationService.removeManagedTaskAppearances.mockImplementation(
+      async () => {
+        expect(mockInTransaction).toBe(false);
+        return { changed: false, appliedUpdateCount: 0, doc: doc([]) };
+      },
+    );
+
+    const result = await service.restoreUncheckedTasksForCompletedTasksPage({
+      taskSpaceId: 'task-space-id',
+      pageId: 'completed-page-id',
+      actorId: 'actor-id',
+    });
+
+    expect(result.changed).toBe(true);
+    expect(taskPageMutationService.removeManagedTaskAppearances).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pageId: 'completed-page-id',
+        managedTaskId: 'task-id',
+        origin: 'completed',
+      }),
+    );
+    expect(managedTaskAppearanceRepo.update).toHaveBeenCalledWith(
+      'completed-appearance-id',
+      expect.objectContaining({ removedAt: expect.any(Date) }),
     );
   });
 

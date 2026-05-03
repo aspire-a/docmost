@@ -18,6 +18,7 @@ import { LoggerExtension } from './extensions/logger.extension';
 import { CollaborationHandler } from './collaboration.handler';
 import { CollabHistoryService } from './services/collab-history.service';
 import { WatcherModule } from '../core/watcher/watcher.module';
+import { TaskPageSyncSchedulerModule } from '../core/task-management/task-page-sync-scheduler.module';
 
 @Module({
   providers: [
@@ -30,7 +31,7 @@ import { WatcherModule } from '../core/watcher/watcher.module';
     CollaborationHandler,
   ],
   exports: [CollaborationGateway],
-  imports: [TokenModule, WatcherModule],
+  imports: [TokenModule, WatcherModule, TaskPageSyncSchedulerModule],
 })
 export class CollaborationModule implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(CollaborationModule.name);

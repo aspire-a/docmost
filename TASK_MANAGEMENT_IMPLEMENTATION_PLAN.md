@@ -763,7 +763,7 @@ Verification:
 - `pnpm run build`
 - `pnpm run server:start` and `GET /api/health` when runtime dependencies are available
 
-### Future Phase 7 - Multiple assignees
+### Future - Multiple assignees
 
 Decision: accept as future work, but let it influence schema now via `managed_task_assignees`.
 
@@ -772,7 +772,7 @@ Why:
 - Multiple assignees change assignment cardinality and appearance generation.
 - Having `managed_task_assignees` now reduces later migration risk.
 
-### Future Phase 8 - Bidirectional text sync
+### Future - Bidirectional text sync
 
 Decision: accept as future work.
 
@@ -828,13 +828,250 @@ Why:
    - Keep `managedTaskId`.
 
 10. Phase 7 - Hardening and full verification
-   - Parser tests, service tests, idempotency tests, deleted/reassigned/removed-member tests, build/start checks.
+    - Parser tests, service tests, idempotency tests, deleted/reassigned/removed-member tests, build/start checks.
 
-11. Future - Multiple assignees
-   - Loosen active-assignee uniqueness and create one appearance per assignee.
+11. Phase 8 - Automatic backend sync trigger integration
+    - Keep the existing callable `TaskPageSyncService` methods as the source of behavior.
+    - Add a narrow backend trigger for persisted managed pages only.
+    - Route by mapped page IDs, not page titles.
+    - Prefer deferred/deduped orchestration over running full sync inline inside collaboration persistence.
+    - No frontend UI.
+    - No new task semantics beyond routing the implemented callable MVP flows.
 
-12. Future - Bidirectional text sync
-   - Allow user-page edits to update canonical task text with conflict handling.
+12. Phase 9 - Frontend space settings UI toggle
+    - Add a minimal space settings toggle for `taskManagement.enabled`.
+    - Use the existing `/spaces/update` API path and backend bootstrap behavior where possible.
+    - Refresh space/page queries after enabling so generated task pages appear.
+    - Disabling stops task-management mode but preserves generated pages, history, and canonical task rows.
+    - No task board, filters, notifications, multiple assignees, or bidirectional text sync.
+
+13. Future - Multiple assignees
+    - Loosen active-assignee uniqueness and create one appearance per assignee.
+
+14. Future - Bidirectional text sync
+    - Allow user-page edits to update canonical task text with conflict handling.
+
+15. Future - All-space completed history, filters, and board features
+    - Add task dashboards, filters, priority/due-date/status fields, reports, and all-space completed history after the automatic sync and UI toggle MVP is stable.
+
+## 11A. Phase 8 - Automatic Backend Sync Trigger Integration
+
+Phase 8 is being implemented in smaller subphases to keep routing separate from collaboration persistence and loop hardening:
+
+- Phase 8A: add a backend-only task page sync routing/orchestrator service. No persistence hook, queue, processor, or automatic trigger.
+- Phase 8B: add dedicated BullMQ task-sync scheduling with deterministic job IDs and a task-sync processor. Use a dedicated queue rather than `GENERAL_QUEUE`, because general-queue workers compete for all jobs and could consume task-sync jobs without running the trigger.
+- Phase 8C: integrate the trigger into `PersistenceExtension.onStoreDocument`.
+- Phase 8D: runtime/manual workflow verification and loop hardening. Verify multi-instance behavior because Phase 8B uses BullMQ job IDs plus a process-local active lock, not a distributed task-space/page lock.
+
+### Goal
+
+Make the implemented callable backend MVP run automatically when Hocuspocus persists changes to managed task pages, while preserving Yjs as the source of collaborative page state and avoiding sync loops.
+
+### Scope
+
+- Add a backend-only trigger from the collaboration persistence path after a page content change is successfully persisted.
+- Detect whether the persisted page is mapped to an enabled task space.
+- Route to the existing callable methods:
+  - `writeMissingManagedTaskIdsForOpenTasksPage`
+  - `syncOpenTasksAssignments`
+  - `completeCheckedTasksForOpenTasksPage`
+  - `completeCheckedTasksForAssignedUserPage`
+  - `restoreUncheckedTasksForCompletedTasksPage`
+- Keep all page mutations inside the existing Yjs/Hocuspocus direct mutation layer.
+- Add tests for routing, dedupe/idempotency, actor propagation, and loop resistance.
+
+### Non-goals
+
+- Do not implement frontend UI.
+- Do not add multiple assignees.
+- Do not add bidirectional text sync from assigned/completed pages.
+- Do not mutate `pages.content` directly.
+- Do not route by page title.
+- Do not broaden sync to arbitrary pages.
+
+### Likely files
+
+- `apps/server/src/collaboration/extensions/persistence.extension.ts`
+- `apps/server/src/core/task-management/services/task-page-sync.service.ts`
+- New orchestration service such as `apps/server/src/core/task-management/services/task-page-sync-trigger.service.ts`
+- New focused tests under `apps/server/src/core/task-management/services/*.spec.ts`
+- If deferred execution is used:
+  - `apps/server/src/integrations/queue/constants/queue.constants.ts`
+  - `apps/server/src/integrations/queue/constants/queue.interface.ts`
+  - `apps/server/src/integrations/queue/queue.module.ts` if a dedicated queue is added
+  - A task-management processor, or a narrowly scoped addition to `GeneralQueueProcessor`
+
+### Hook point candidates
+
+1. `PersistenceExtension.onStoreDocument` after the page update succeeds.
+   - Best detection point because it sees persisted Tiptap JSON, page ID, workspace/space IDs, and the Hocuspocus context user.
+   - Existing persistence already queues follow-up work here for mentions, AI, and history.
+   - Full sync should not run inside the page update transaction.
+
+2. `PageRepo` update events.
+   - Lower-level and broader, but less suitable because task sync needs actor context and should only consider collaboration content persistence.
+
+3. `TaskPageMutationService` direct mutation callbacks.
+   - Useful for system-origin metadata, but not a primary trigger because it would couple mutations to recursive sync and miss user edits persisted outside task-management code.
+
+Recommendation: use `onStoreDocument` as the narrow trigger, after successful persistence and after confirming the page content actually changed.
+
+### Recommended trigger/orchestration approach
+
+- Add a small orchestration layer that accepts `{ pageId, workspaceId, spaceId, actorId, persistedAt, origin }`.
+- Resolve task-space routing by IDs:
+  - Find enabled `task_spaces` by `spaceId`.
+  - Match `pageId` to `task_spaces.open_tasks_page_id`.
+  - Match `pageId` to active `task_space_user_pages.user_page_id`.
+  - Match `pageId` to active `task_space_user_pages.completed_page_id`.
+- Prefer enqueueing/deferred execution using BullMQ with a deterministic job id such as `task-sync:${pageId}` or `task-sync:${taskSpaceId}:${pageId}`.
+- Keep the job payload small and re-read current mappings/content in the processor.
+- Use a short delay or dedupe policy so a burst of collaboration stores collapses into one sync.
+- Keep the callable methods as the behavioral implementation; the trigger only routes.
+- If the repo owner wants the smallest first cut, a synchronous orchestrator may be acceptable only if it does routing and immediately calls the same callable methods outside the persistence transaction, but this is riskier because the sync methods can perform DB work and Yjs direct mutations.
+
+### Page routing matrix
+
+| Persisted page | Match rule | Phase 8 callable routing |
+| --- | --- | --- |
+| Open Tasks page | `task_spaces.enabled = true` and `task_spaces.open_tasks_page_id = pageId` | Run missing ID writeback, assignment sync, then Open Tasks completion. Prefer `syncOpenTasksAssignments` before completion so a newly checked task with a final assignee mention has canonical assignment before completion moves it. |
+| Assigned user root page | Active `task_space_user_pages.user_page_id = pageId` | Run `completeCheckedTasksForAssignedUserPage`. Do not treat text edits here as canonical. |
+| Completed Tasks page | Active `task_space_user_pages.completed_page_id = pageId` | Run `restoreUncheckedTasksForCompletedTasksPage`. |
+| Other page in task-enabled space | No managed page ID match | No-op. |
+| Page in non-task-enabled space | No enabled task space | No-op. |
+
+### Loop and idempotency safeguards
+
+- Never direct-update `pages.content`; continue mutating the Y.Doc through `TaskPageMutationService`.
+- Keep service-level no-ops as the primary safety net: existing writeback/upsert/remove helpers already compare current Yjs state before mutating.
+- Add trigger-level no-op routing so only mapped managed page IDs enqueue sync.
+- Add per-page/task-space dedupe:
+  - Use BullMQ job IDs or an in-memory/Redis lock for `taskSpaceId + pageId`.
+  - Avoid concurrent sync processors for the same managed page.
+- Add an origin marker in queue payload/context such as `origin: "task-management-sync"` for observability.
+- Do not skip every system-origin persistence automatically; system mutations still need to persist. Instead, rely on routing plus idempotent callable methods so the next persistence pass performs no further mutation.
+- Consider a normalized managed snapshot hash for Open Tasks if loop risk remains high. This can avoid enqueueing when the persisted managed-task state is byte-for-byte equivalent and no missing `managedTaskId` exists.
+- Ensure the processor reads the current page state immediately before calling sync methods, so stale persisted payloads do not overwrite newer collaborative edits.
+
+### Actor context strategy
+
+- Prefer `data.context.user.id` from `onStoreDocument` as `actorId`.
+- If missing, use a conservative fallback from the persisted page row such as `lastUpdatedById` or `creatorId` only after verifying the existing persistence path tolerates that context.
+- Avoid passing an empty context to Yjs direct mutations in Phase 8 unless `PersistenceExtension` is first hardened to handle `context.user` being absent. The current local persistence code writes `lastUpdatedById: context.user.id`, so system-triggered direct mutations need a valid actor or a deliberate system-actor handling change.
+- For completion/restore metadata, use the actor who caused the persisted checked/unchecked state when available. If the job is retried later, keep the original actor in job data but revalidate current state before mutating.
+
+### Tests
+
+- Unit-test the routing service for each page type and no-op path.
+- Test Open Tasks routing order:
+  - Missing `managedTaskId` writeback happens before assignment/completion.
+  - Assignment sync runs before completing checked Open Tasks items.
+- Test assigned user page completion routing.
+- Test Completed Tasks restore routing.
+- Test disabled task space and unmapped page no-ops.
+- Test dedupe/lock behavior for repeated persisted events.
+- Test actor propagation into callable methods.
+- Test that a system-generated follow-up persistence pass does not enqueue endless work.
+
+### Verification
+
+- `pnpm --filter ./apps/server run test`
+- `pnpm --filter ./apps/server run build`
+- Runtime/manual workflow if PostgreSQL and Redis are available:
+  - Start dev or production server.
+  - Enable task mode through existing backend API.
+  - Edit Open Tasks and confirm automatic ID writeback, assignment sync, and completion happen without manual service calls.
+  - Check an assigned user-page task and confirm completion.
+  - Uncheck a Completed Tasks item and confirm restore.
+  - Watch logs/job counts for repeated no-op loops.
+
+Phase 8D follow-up notes:
+
+- Disabled task spaces should no-op before queue insertion as well as at processor/trigger time, so ordinary edits in a disabled task space do not create task-sync queue churn.
+- Current queue dedupe uses deterministic BullMQ job IDs and a process-local active lock. This is sufficient for single-process runtime verification, but multi-instance deployments still need a distributed per-task-space/page lock before treating active-job mutual exclusion as cross-process safe.
+- Runtime startup, build, and health verification are not a substitute for final browser/editor workflow QA. After Phase 9 or during final QA, manually verify Open Tasks ID writeback/assignment/completion, assigned-page completion, Completed Tasks restore, non-task page no-ops, and repeated system-triggered persistence settling into no-op.
+
+## 11B. Phase 9 - Frontend Space Settings UI Toggle
+
+### Goal
+
+Expose the existing backend `taskManagement.enabled` setting in the space settings UI so space managers can enable or disable task-management mode without adding any broader task UI.
+
+### Scope
+
+- Add a minimal toggle in the space settings modal for users who can manage space settings.
+- Submit through the existing space update service if the API shape remains `POST /spaces/update` with `{ spaceId, taskManagement: { enabled } }`.
+- Reflect `space.settings.taskManagement.enabled` in client types.
+- Refresh relevant React Query caches after enabling/disabling.
+- Communicate disable semantics clearly: sync stops, generated pages/history/data remain.
+
+### Non-goals
+
+- Do not implement automatic backend sync in Phase 9; that is Phase 8.
+- Do not add a task board, filters, notifications, task reports, or due dates.
+- Do not add multiple assignees.
+- Do not add bidirectional text sync.
+- Do not delete generated pages or task data when disabling.
+- Do not move task-management UI into Enterprise-only code unless the product decision explicitly requires it.
+
+### Likely files
+
+- `apps/client/src/features/space/types/space.types.ts`
+- `apps/client/src/features/space/services/space-service.ts` if a narrower service wrapper is desired
+- `apps/client/src/features/space/queries/space-query.ts`
+- `apps/client/src/features/space/components/settings-modal.tsx`
+- `apps/client/src/features/space/components/space-details.tsx` or a new component such as `task-management-toggle.tsx`
+- Existing UI pattern references:
+  - `apps/client/src/ee/security/components/space-public-sharing-toggle.tsx`
+  - `apps/client/src/ee/security/components/space-viewer-comments-toggle.tsx`
+  - `apps/client/src/components/ui/responsive-settings-row.tsx`
+
+### UI behavior
+
+- Show the control only where the existing `SpaceCaslAction.Manage` / `SpaceCaslSubject.Settings` flow already allows settings changes.
+- Prefer the existing settings modal rather than a new task page or dashboard.
+- Use a `Switch` with a confirmation dialog when disabling because disabling stops automatic task sync.
+- Keep copy short:
+  - Enabled state: task-management mode is active for this space.
+  - Disabled state: task-management sync is stopped; generated pages and page history are preserved.
+- Disable the switch while the update mutation is pending.
+- Show existing mutation error notifications through `useUpdateSpaceMutation`.
+
+### API/client service changes
+
+- Extend `ISpaceSettings` with `taskManagement?: { enabled?: boolean }`.
+- Add update payload typing for `taskManagement?: { enabled: boolean }`.
+- Reuse `updateSpace` unless a small wrapper improves call-site clarity.
+- After success, update both `["space", space.id]` and `["space", space.slug]` caches.
+- Invalidate `["spaces"]`.
+- After enabling, also invalidate page/tree queries used by the sidebar and space home so Open Tasks, user pages, Completed Tasks, and Archive appear without a manual reload. Inspect current page tree query keys during implementation before choosing exact invalidations.
+
+### Enable/disable semantics
+
+- Enabling calls the backend setting update and relies on existing backend bootstrap to create or repair managed pages and mappings.
+- Enabling should not require frontend-created pages.
+- Disabling writes `taskManagement.enabled = false` and disables the canonical `task_spaces` row.
+- Disabling must not delete generated pages, task DB rows, appearances, page history, or user pages.
+- Re-enabling should reuse existing mappings where valid and repair missing pages through bootstrap.
+
+### Tests
+
+- Type/build coverage for the space settings type extension.
+- Component or hook tests if the client test setup has an existing pattern for settings toggles.
+- Mutation tests if service/query tests exist locally.
+- Manual UI check:
+  - Toggle appears only for users with manage-settings ability.
+  - Enable sends the expected payload and generated pages appear after cache invalidation.
+  - Disable sends the expected payload and explains preservation semantics.
+
+### Verification
+
+- `pnpm --filter ./apps/client run build`
+- `pnpm --filter ./apps/client run lint` only if ready to review auto-fix behavior for client lint/format patterns.
+- `pnpm --filter ./apps/server run build` if shared API types or backend DTO behavior are touched.
+- Full verification after Phase 9 and Phase 8 are both implemented:
+  - `pnpm run build`
+  - If PostgreSQL and Redis are available: `pnpm run server:start`, then verify `GET /api/health`.
 
 ## 12. Verification Plan
 
@@ -885,6 +1122,34 @@ Use only repo-verified commands from `AGENTS.md`, root `package.json`, and app p
 - `pnpm --filter ./apps/client run build`
 - `pnpm --filter ./apps/server run test`
 - `pnpm --filter ./apps/server run build`
+
+### Phase 8
+
+- `pnpm --filter ./apps/server run test`
+- `pnpm --filter ./apps/server run build`
+- Runtime/manual workflow if PostgreSQL and Redis are available:
+  - Verify Open Tasks persistence automatically triggers missing ID writeback, assignment sync, and checked-task completion.
+  - Verify assigned user page persistence completes checked appearances.
+  - Verify Completed Tasks persistence restores unchecked appearances.
+  - Verify non-mapped pages do not enqueue or run task sync.
+  - Verify repeated system-triggered persistence passes settle into no-ops.
+
+### Phase 9
+
+- `pnpm --filter ./apps/client run build`
+- `pnpm --filter ./apps/server run build` if backend API types/DTOs are touched.
+- Focused UI/service tests if an existing local pattern is available.
+- Manual UI workflow:
+  - Toggle visibility follows manage-settings permission.
+  - Enable calls the backend update endpoint and refreshes page/tree data.
+  - Disable preserves generated pages and task data.
+
+### Final verification after Phase 8 and Phase 9
+
+- `pnpm --filter ./packages/editor-ext run build`
+- `pnpm --filter ./apps/client run build`
+- `pnpm --filter ./apps/server run test`
+- `pnpm --filter ./apps/server run build`
 - `pnpm run build`
 - If PostgreSQL and Redis are available: `pnpm run server:start`, then verify `GET /api/health`.
 
@@ -907,8 +1172,56 @@ Avoid `pnpm --filter ./apps/server run lint` unless intentionally ready to revie
 - Completion semantics with future multiple assignees remain open: completion may be global per task or per assignee. MVP should implement global completion.
 - User display name changes: page titles can lag or be manually renamed; do not rely on titles after initial page creation.
 - System actor: automated sync needs a user/context for collaboration updates and audit/history. Decide whether to use the initiating user, last editor, or a dedicated system user/context.
+- Phase 8 hook loops: `onStoreDocument` is the best trigger point, but task sync mutations will cause another persistence pass. The implementation must prove repeated passes become no-ops.
+- Inline vs queued sync: existing Docmost persistence queues follow-up work after storing content. Phase 8 should prefer a deduped queue/processor unless a deliberately narrow synchronous trigger is chosen and measured.
+- Actor fallback: if `context.user.id` is unavailable during persistence or retry, decide whether to use the persisted page's `lastUpdatedById`, `creatorId`, or a hardened system actor path. Current local persistence expects `context.user.id`.
+- Concurrent edits during queued sync: the processor must re-read current Yjs state before mutation and avoid stale full-document replacement.
+- Query invalidation after enabling task mode: Phase 9 must identify the exact page/tree query keys so generated Open Tasks/user/Archive pages appear without a manual reload.
+- Disabling semantics: product copy and backend behavior must agree that disabling stops sync but preserves generated pages, page history, and task records.
+- Manual workflow tests are required for Phase 8/9 because collaboration persistence, queue timing, and sidebar query invalidation are hard to prove with unit tests alone.
 
 ## 14. Recommended Next Prompts
+
+### Phase 8 - Automatic Backend Sync Trigger Integration
+
+Implement Phase 8 only.
+
+Goal:
+Add automatic backend task sync when persisted pages are mapped task-management pages.
+
+Use the existing callable backend methods as the behavioral source of truth:
+- `writeMissingManagedTaskIdsForOpenTasksPage`
+- `syncOpenTasksAssignments`
+- `completeCheckedTasksForOpenTasksPage`
+- `completeCheckedTasksForAssignedUserPage`
+- `restoreUncheckedTasksForCompletedTasksPage`
+
+Required behavior:
+- Trigger from collaboration persistence after a page content change is successfully stored.
+- Route by task-space and task-space-user-page mapped page IDs only.
+- For the Open Tasks page, run missing ID writeback, assignment sync, then checked Open Tasks completion.
+- For assigned user root pages, run assigned-page completion.
+- For Completed Tasks pages, run restore/uncomplete.
+- All other pages must no-op.
+- Prefer a deferred/deduped queue/processor if local inspection confirms it fits existing BullMQ patterns.
+- Preserve callable-first design: the trigger should orchestrate/routable calls, not reimplement sync logic.
+- Pass a valid actorId from the persistence context where available, and handle missing actor context deliberately.
+- Prove loop safety with idempotency/dedupe tests. System Yjs mutations must not create endless persistence/sync loops.
+
+Do not implement:
+- Frontend UI.
+- Phase 9 settings toggle.
+- Multiple assignees.
+- Bidirectional text sync.
+- Task boards, filters, notifications, reports, or due dates.
+- Direct `pages.content` edits.
+- Page-title-based routing.
+
+Verification:
+- Run focused backend tests for the trigger/orchestrator/processor.
+- Run `pnpm --filter ./apps/server run test`.
+- Run `pnpm --filter ./apps/server run build`.
+- If PostgreSQL and Redis are available, manually verify Open Tasks, assigned user page, and Completed Tasks workflows through real persisted editor changes and confirm sync settles without loops.
 
 ### Phase 1A — Database Foundation and Backend Module Skeleton
 

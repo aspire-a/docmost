@@ -4,7 +4,7 @@ import { useForm } from "@mantine/form";
 import { zod4Resolver } from "mantine-form-zod-resolver";
 import { z } from "zod/v4";
 import { useUpdateSpaceMutation } from "@/features/space/queries/space-query.ts";
-import { ISpace } from "@/features/space/types/space.types.ts";
+import { ISpace, IUpdateSpace } from "@/features/space/types/space.types.ts";
 import { useTranslation } from "react-i18next";
 
 const formSchema = z.object({
@@ -43,7 +43,7 @@ export function EditSpaceForm({ space, readOnly }: EditSpaceFormProps) {
     description?: string;
     slug?: string;
   }) => {
-    const spaceData: Partial<ISpace> = {
+    const spaceData: IUpdateSpace = {
       spaceId: space.id,
     };
     if (form.isDirty("name")) {

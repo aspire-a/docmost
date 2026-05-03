@@ -6,6 +6,7 @@ import {
   IRemoveSpaceMember,
   ISpace,
   ISpaceMember,
+  IUpdateSpace,
 } from "@/features/space/types/space.types";
 import { IPagination, QueryParams } from "@/lib/types.ts";
 import { saveAs } from "file-saver";
@@ -27,7 +28,7 @@ export async function createSpace(data: Partial<ISpace>): Promise<ISpace> {
   return req.data;
 }
 
-export async function updateSpace(data: Partial<ISpace>): Promise<ISpace> {
+export async function updateSpace(data: IUpdateSpace): Promise<ISpace> {
   const req = await api.post<ISpace>("/spaces/update", data);
   return req.data;
 }

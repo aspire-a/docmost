@@ -33,8 +33,11 @@ import {
   ProseMirrorJsonNode,
 } from './task-page-parser';
 import {
+  AssignedTaskAppearanceMutationInput,
+  ManagedTaskAppearanceMutationInput,
   TaskItemAttrUpdate,
   TaskPageMutationService,
+  RemoveManagedTaskAppearanceInput,
 } from './task-page-mutation.service';
 
 export interface OpenTasksMissingIdWritebackResult {
@@ -73,6 +76,30 @@ export interface RestoreSyncResult {
   skippedRestoreCount: number;
   appearanceMutationCount: number;
 }
+
+type DeferredPageMutation =
+  | {
+      kind: 'upsert-open';
+      input: ManagedTaskAppearanceMutationInput;
+    }
+  | {
+      kind: 'upsert-assigned';
+      input: AssignedTaskAppearanceMutationInput;
+    }
+  | {
+      kind: 'upsert-completed';
+      input: ManagedTaskAppearanceMutationInput;
+    }
+  | {
+      kind: 'remove-managed';
+      input: RemoveManagedTaskAppearanceInput;
+      markRemovedAppearanceIds?: string[];
+    }
+  | {
+      kind: 'remove-assigned';
+      input: Omit<RemoveManagedTaskAppearanceInput, 'origin'>;
+      markRemovedAppearanceIds?: string[];
+    };
 
 @Injectable()
 export class TaskPageSyncService {
@@ -226,6 +253,7 @@ export class TaskPageSyncService {
       deletedCount: 0,
       appearanceMutationCount: 0,
     };
+    const pendingPageMutations: DeferredPageMutation[] = [];
 
     await executeTx(this.db, async (trx) => {
       for (const snapshot of managedSnapshots) {
@@ -249,6 +277,7 @@ export class TaskPageSyncService {
             snapshot.managedTaskId,
             input.actorId,
             trx,
+            pendingPageMutations,
           );
           if (changed) {
             result.changed = true;
@@ -262,6 +291,7 @@ export class TaskPageSyncService {
           assignmentTarget,
           input.actorId,
           trx,
+          pendingPageMutations,
         );
         if (assignmentResult.changed) {
           result.changed = true;
@@ -290,6 +320,7 @@ export class TaskPageSyncService {
             task,
             input.actorId,
             trx,
+            pendingPageMutations,
           );
           if (deleted) {
             result.changed = true;
@@ -298,6 +329,8 @@ export class TaskPageSyncService {
         }
       }
     });
+
+    await this.applyDeferredPageMutations(pendingPageMutations, result);
 
     return result;
   }
@@ -339,6 +372,10 @@ export class TaskPageSyncService {
       skippedCompletionCount: 0,
       appearanceMutationCount: 0,
     };
+    const pendingPageMutations: DeferredPageMutation[] = [];
+    const processedTaskIds = new Set(
+      checkedOpenSnapshots.map((snapshot) => snapshot.managedTaskId),
+    );
 
     await executeTx(this.db, async (trx) => {
       for (const snapshot of checkedOpenSnapshots) {
@@ -350,6 +387,7 @@ export class TaskPageSyncService {
             actorId: input.actorId,
           },
           trx,
+          pendingPageMutations,
         );
         result.changed = result.changed || completion.changed;
         result.appearanceMutationCount += completion.appearanceMutationCount;
@@ -359,7 +397,24 @@ export class TaskPageSyncService {
           result.skippedCompletionCount += 1;
         }
       }
+      const staleCleanupCount = await this.queueStaleSourceAppearanceCleanup(
+        {
+          taskSpace,
+          pageId: input.pageId,
+          origin: ManagedTaskAppearanceOrigin.OPEN,
+          taskStatus: ManagedTaskStatus.COMPLETED,
+          actorId: input.actorId,
+          excludeTaskIds: processedTaskIds,
+        },
+        trx,
+        pendingPageMutations,
+      );
+      if (staleCleanupCount > 0) {
+        result.changed = true;
+      }
     });
+
+    await this.applyDeferredPageMutations(pendingPageMutations, result);
 
     return result;
   }
@@ -406,6 +461,10 @@ export class TaskPageSyncService {
       skippedCompletionCount: 0,
       appearanceMutationCount: 0,
     };
+    const pendingPageMutations: DeferredPageMutation[] = [];
+    const processedTaskIds = new Set(
+      checkedAssignedSnapshots.map((snapshot) => snapshot.managedTaskId),
+    );
 
     await executeTx(this.db, async (trx) => {
       for (const snapshot of checkedAssignedSnapshots) {
@@ -417,6 +476,7 @@ export class TaskPageSyncService {
             actorId: input.actorId,
           },
           trx,
+          pendingPageMutations,
         );
         result.changed = result.changed || completion.changed;
         result.appearanceMutationCount += completion.appearanceMutationCount;
@@ -426,7 +486,24 @@ export class TaskPageSyncService {
           result.skippedCompletionCount += 1;
         }
       }
+      const staleCleanupCount = await this.queueStaleSourceAppearanceCleanup(
+        {
+          taskSpace,
+          pageId: input.pageId,
+          origin: ManagedTaskAppearanceOrigin.ASSIGNED,
+          taskStatus: ManagedTaskStatus.COMPLETED,
+          actorId: input.actorId,
+          excludeTaskIds: processedTaskIds,
+        },
+        trx,
+        pendingPageMutations,
+      );
+      if (staleCleanupCount > 0) {
+        result.changed = true;
+      }
     });
+
+    await this.applyDeferredPageMutations(pendingPageMutations, result);
 
     return result;
   }
@@ -478,6 +555,10 @@ export class TaskPageSyncService {
       skippedRestoreCount: 0,
       appearanceMutationCount: 0,
     };
+    const pendingPageMutations: DeferredPageMutation[] = [];
+    const processedTaskIds = new Set(
+      uncheckedCompletedSnapshots.map((snapshot) => snapshot.managedTaskId),
+    );
 
     await executeTx(this.db, async (trx) => {
       for (const snapshot of uncheckedCompletedSnapshots) {
@@ -490,6 +571,7 @@ export class TaskPageSyncService {
             actorId: input.actorId,
           },
           trx,
+          pendingPageMutations,
         );
         result.changed = result.changed || restore.changed;
         result.appearanceMutationCount += restore.appearanceMutationCount;
@@ -499,7 +581,24 @@ export class TaskPageSyncService {
           result.skippedRestoreCount += 1;
         }
       }
+      const staleCleanupCount = await this.queueStaleSourceAppearanceCleanup(
+        {
+          taskSpace,
+          pageId: input.pageId,
+          origin: ManagedTaskAppearanceOrigin.COMPLETED,
+          taskStatus: ManagedTaskStatus.OPEN,
+          actorId: input.actorId,
+          excludeTaskIds: processedTaskIds,
+        },
+        trx,
+        pendingPageMutations,
+      );
+      if (staleCleanupCount > 0) {
+        result.changed = true;
+      }
     });
+
+    await this.applyDeferredPageMutations(pendingPageMutations, result);
 
     return result;
   }
@@ -688,6 +787,7 @@ export class TaskPageSyncService {
     target: TaskSpaceUserPage,
     actorId: string | undefined,
     trx: any,
+    pendingPageMutations: DeferredPageMutation[],
   ): Promise<{
     changed: boolean;
     assigned: boolean;
@@ -826,20 +926,19 @@ export class TaskPageSyncService {
         taskId,
         actorId,
         trx,
+        pendingPageMutations,
       );
       changed = true;
     }
 
-    const mutationResult =
-      await this.taskPageMutationService.upsertAssignedTaskAppearance({
+    pendingPageMutations.push({
+      kind: 'upsert-assigned',
+      input: {
         pageId: target.userPageId,
         actorId,
         taskItemJson: assignedTaskItemJson,
-      });
-    if (mutationResult.changed) {
-      appearanceMutationCount += mutationResult.appliedUpdateCount;
-      changed = true;
-    }
+      },
+    });
 
     return {
       changed,
@@ -852,6 +951,7 @@ export class TaskPageSyncService {
     taskId: string,
     actorId: string | undefined,
     trx: any,
+    pendingPageMutations?: DeferredPageMutation[],
   ): Promise<boolean> {
     let changed = false;
     const task = await this.managedTaskRepo.findById(taskId, trx);
@@ -897,7 +997,13 @@ export class TaskPageSyncService {
         trx,
       );
     for (const appearance of activeAppearances) {
-      await this.removeAssignedAppearance(appearance, taskId, actorId, trx);
+      await this.removeAssignedAppearance(
+        appearance,
+        taskId,
+        actorId,
+        trx,
+        pendingPageMutations,
+      );
       changed = true;
     }
 
@@ -912,6 +1018,7 @@ export class TaskPageSyncService {
       actorId?: string;
     },
     trx: any,
+    pendingPageMutations: DeferredPageMutation[],
   ): Promise<{
     changed: boolean;
     completed: boolean;
@@ -937,14 +1044,6 @@ export class TaskPageSyncService {
         appearanceMutationCount: 0,
       };
     }
-    if (task.status === ManagedTaskStatus.COMPLETED) {
-      return {
-        changed: false,
-        completed: false,
-        appearanceMutationCount: 0,
-      };
-    }
-
     const activeAssignee =
       await this.managedTaskAssigneeRepo.findActiveByTaskId(task.id, trx);
     const sourceOrigin = input.sourceSnapshot.managedAttrs.managedTaskOrigin;
@@ -1060,28 +1159,6 @@ export class TaskPageSyncService {
       );
     }
 
-    appearanceMutationCount += await this.removeOpenAppearance(
-      task,
-      input.taskSpace,
-      input.actorId,
-      trx,
-    );
-
-    const assignedAppearances =
-      await this.managedTaskAppearanceRepo.findActiveByTaskId(
-        task.id,
-        ManagedTaskAppearanceOrigin.ASSIGNED,
-        trx,
-      );
-    for (const appearance of assignedAppearances) {
-      appearanceMutationCount += await this.removeAssignedAppearance(
-        appearance,
-        task.id,
-        input.actorId,
-        trx,
-      );
-    }
-
     const completedAppearance = await this.upsertCompletedAppearance(
       {
         task: completedTask,
@@ -1092,9 +1169,70 @@ export class TaskPageSyncService {
         actorId: input.actorId,
       },
       trx,
+      pendingPageMutations,
     );
     changed = changed || completedAppearance.changed;
     appearanceMutationCount += completedAppearance.appearanceMutationCount;
+
+    const assignedAppearances =
+      await this.managedTaskAppearanceRepo.findActiveByTaskId(
+        task.id,
+        ManagedTaskAppearanceOrigin.ASSIGNED,
+        trx,
+      );
+    if (sourceOrigin === ManagedTaskAppearanceOrigin.OPEN) {
+      for (const appearance of assignedAppearances) {
+        appearanceMutationCount += await this.removeAssignedAppearance(
+          appearance,
+          task.id,
+          input.actorId,
+          trx,
+          pendingPageMutations,
+        );
+      }
+      appearanceMutationCount += await this.removeOpenAppearance(
+        task,
+        input.taskSpace,
+        input.actorId,
+        trx,
+        pendingPageMutations,
+      );
+    } else {
+      appearanceMutationCount += await this.removeOpenAppearance(
+        task,
+        input.taskSpace,
+        input.actorId,
+        trx,
+        pendingPageMutations,
+      );
+      const sourceAppearanceId =
+        input.sourceSnapshot.managedAttrs.managedTaskAppearanceId;
+      const sourceAssignedAppearances: ManagedTaskAppearance[] = [];
+      const nonSourceAssignedAppearances: ManagedTaskAppearance[] = [];
+      for (const appearance of assignedAppearances) {
+        if (
+          (sourceAppearanceId && appearance.id === sourceAppearanceId) ||
+          (!sourceAppearanceId &&
+            appearance.pageId === input.sourceSnapshot.pageId)
+        ) {
+          sourceAssignedAppearances.push(appearance);
+        } else {
+          nonSourceAssignedAppearances.push(appearance);
+        }
+      }
+      for (const appearance of [
+        ...nonSourceAssignedAppearances,
+        ...sourceAssignedAppearances,
+      ]) {
+        appearanceMutationCount += await this.removeAssignedAppearance(
+          appearance,
+          task.id,
+          input.actorId,
+          trx,
+          pendingPageMutations,
+        );
+      }
+    }
 
     return {
       changed,
@@ -1112,6 +1250,7 @@ export class TaskPageSyncService {
       actorId?: string;
     },
     trx: any,
+    pendingPageMutations: DeferredPageMutation[],
   ): Promise<{
     changed: boolean;
     restored: boolean;
@@ -1147,14 +1286,6 @@ export class TaskPageSyncService {
         appearanceMutationCount: 0,
       };
     }
-    if (task.status !== ManagedTaskStatus.COMPLETED) {
-      return {
-        changed: false,
-        restored: false,
-        appearanceMutationCount: 0,
-      };
-    }
-
     const completedAppearance =
       await this.managedTaskAppearanceRepo.findActiveByTaskPageAndOrigin(
         {
@@ -1164,8 +1295,22 @@ export class TaskPageSyncService {
         },
         trx,
       );
+    if (!completedAppearance) {
+      if (task.status !== ManagedTaskStatus.COMPLETED) {
+        return {
+          changed: false,
+          restored: false,
+          appearanceMutationCount: 0,
+        };
+      }
+      return {
+        changed: false,
+        restored: false,
+        skippedReason: 'invalid-completed-appearance',
+        appearanceMutationCount: 0,
+      };
+    }
     if (
-      !completedAppearance ||
       (input.sourceSnapshot.managedAttrs.managedTaskAppearanceId &&
         completedAppearance.id !==
           input.sourceSnapshot.managedAttrs.managedTaskAppearanceId) ||
@@ -1176,6 +1321,16 @@ export class TaskPageSyncService {
         changed: false,
         restored: false,
         skippedReason: 'invalid-completed-appearance',
+        appearanceMutationCount: 0,
+      };
+    }
+    if (
+      task.status !== ManagedTaskStatus.COMPLETED &&
+      task.status !== ManagedTaskStatus.OPEN
+    ) {
+      return {
+        changed: false,
+        restored: false,
         appearanceMutationCount: 0,
       };
     }
@@ -1269,21 +1424,6 @@ export class TaskPageSyncService {
       );
     }
 
-    const completedRemoval =
-      await this.taskPageMutationService.removeManagedTaskAppearances({
-        pageId: input.completedPageId,
-        actorId: input.actorId,
-        managedTaskId: task.id,
-        origin: ManagedTaskAppearanceOrigin.COMPLETED,
-      });
-    appearanceMutationCount += completedRemoval.appliedUpdateCount;
-
-    await this.managedTaskAppearanceRepo.update(
-      completedAppearance.id,
-      { removedAt: new Date() },
-      trx,
-    );
-
     const openAppearance = await this.upsertOpenAppearance(
       {
         task: restoredTask,
@@ -1294,8 +1434,9 @@ export class TaskPageSyncService {
         actorId: input.actorId,
       },
       trx,
+      pendingPageMutations,
     );
-    changed = changed || openAppearance.changed || completedRemoval.changed;
+    changed = changed || openAppearance.changed;
     appearanceMutationCount += openAppearance.appearanceMutationCount;
 
     if (assignmentTarget?.userId && assignmentTarget.userPageId) {
@@ -1308,6 +1449,7 @@ export class TaskPageSyncService {
           actorId: input.actorId,
         },
         trx,
+        pendingPageMutations,
       );
       changed = changed || assignedAppearance.changed;
       appearanceMutationCount += assignedAppearance.appearanceMutationCount;
@@ -1324,10 +1466,22 @@ export class TaskPageSyncService {
           task.id,
           input.actorId,
           trx,
+          pendingPageMutations,
         );
         changed = true;
       }
     }
+
+    pendingPageMutations.push({
+      kind: 'remove-managed',
+      input: {
+        pageId: input.completedPageId,
+        actorId: input.actorId,
+        managedTaskId: task.id,
+        origin: ManagedTaskAppearanceOrigin.COMPLETED,
+      },
+      markRemovedAppearanceIds: [completedAppearance.id],
+    });
 
     return {
       changed,
@@ -1449,6 +1603,7 @@ export class TaskPageSyncService {
     taskSpace: TaskSpace,
     actorId: string | undefined,
     trx: any,
+    pendingPageMutations?: DeferredPageMutation[],
   ): Promise<number> {
     let mutationCount = 0;
     const openAppearances =
@@ -1468,14 +1623,33 @@ export class TaskPageSyncService {
     }
 
     for (const pageId of pageIds) {
-      const mutationResult =
-        await this.taskPageMutationService.removeManagedTaskAppearances({
-          pageId,
-          actorId,
-          managedTaskId: task.id,
-          origin: ManagedTaskAppearanceOrigin.OPEN,
+      const appearanceIds = openAppearances
+        .filter((appearance) => appearance.pageId === pageId)
+        .map((appearance) => appearance.id);
+      const input = {
+        pageId,
+        actorId,
+        managedTaskId: task.id,
+        origin: ManagedTaskAppearanceOrigin.OPEN,
+      };
+
+      if (pendingPageMutations) {
+        pendingPageMutations.push({
+          kind: 'remove-managed',
+          input,
+          markRemovedAppearanceIds: appearanceIds,
         });
-      mutationCount += mutationResult.appliedUpdateCount;
+      } else {
+        const mutationResult =
+          await this.taskPageMutationService.removeManagedTaskAppearances({
+            ...input,
+          });
+        mutationCount += mutationResult.appliedUpdateCount;
+      }
+    }
+
+    if (pendingPageMutations) {
+      return 0;
     }
 
     for (const appearance of openAppearances) {
@@ -1489,6 +1663,66 @@ export class TaskPageSyncService {
     return mutationCount;
   }
 
+  private async queueStaleSourceAppearanceCleanup(
+    input: {
+      taskSpace: TaskSpace;
+      pageId: string;
+      origin: ManagedTaskAppearanceOrigin;
+      taskStatus: ManagedTaskStatus;
+      actorId?: string;
+      excludeTaskIds: Set<string>;
+    },
+    trx: any,
+    pendingPageMutations: DeferredPageMutation[],
+  ): Promise<number> {
+    const activeAppearances =
+      await this.managedTaskAppearanceRepo.findActiveByPageId(
+        input.pageId,
+        input.origin,
+        trx,
+      );
+    let cleanupCount = 0;
+
+    for (const appearance of activeAppearances) {
+      if (input.excludeTaskIds.has(appearance.taskId)) {
+        continue;
+      }
+
+      const task = await this.managedTaskRepo.findById(appearance.taskId, trx);
+      if (
+        !task ||
+        !this.taskMatchesTaskSpace(task, input.taskSpace) ||
+        task.status !== input.taskStatus
+      ) {
+        continue;
+      }
+
+      if (input.origin === ManagedTaskAppearanceOrigin.ASSIGNED) {
+        await this.removeAssignedAppearance(
+          appearance,
+          appearance.taskId,
+          input.actorId,
+          trx,
+          pendingPageMutations,
+        );
+      } else {
+        pendingPageMutations.push({
+          kind: 'remove-managed',
+          input: {
+            pageId: appearance.pageId,
+            actorId: input.actorId,
+            managedTaskId: appearance.taskId,
+            origin: input.origin,
+          },
+          markRemovedAppearanceIds: [appearance.id],
+        });
+      }
+      cleanupCount += 1;
+    }
+
+    return cleanupCount;
+  }
+
   private async upsertOpenAppearance(
     input: {
       task: ManagedTask;
@@ -1499,6 +1733,7 @@ export class TaskPageSyncService {
       actorId?: string;
     },
     trx: any,
+    pendingPageMutations?: DeferredPageMutation[],
   ): Promise<{ changed: boolean; appearanceMutationCount: number }> {
     let changed = false;
     let appearanceMutationCount = 0;
@@ -1572,31 +1807,53 @@ export class TaskPageSyncService {
         continue;
       }
 
-      const mutationResult =
-        await this.taskPageMutationService.removeManagedTaskAppearances({
-          pageId: oldAppearance.pageId,
-          actorId: input.actorId,
-          managedTaskId: input.task.id,
-          origin: ManagedTaskAppearanceOrigin.OPEN,
+      const removeInput = {
+        pageId: oldAppearance.pageId,
+        actorId: input.actorId,
+        managedTaskId: input.task.id,
+        origin: ManagedTaskAppearanceOrigin.OPEN,
+      };
+      if (pendingPageMutations) {
+        pendingPageMutations.push({
+          kind: 'remove-managed',
+          input: removeInput,
+          markRemovedAppearanceIds: [oldAppearance.id],
         });
-      appearanceMutationCount += mutationResult.appliedUpdateCount;
-      await this.managedTaskAppearanceRepo.update(
-        oldAppearance.id,
-        { removedAt: new Date() },
-        trx,
-      );
+      } else {
+        const mutationResult =
+          await this.taskPageMutationService.removeManagedTaskAppearances({
+            ...removeInput,
+          });
+        appearanceMutationCount += mutationResult.appliedUpdateCount;
+        await this.managedTaskAppearanceRepo.update(
+          oldAppearance.id,
+          { removedAt: new Date() },
+          trx,
+        );
+      }
       changed = true;
     }
 
-    const mutationResult =
-      await this.taskPageMutationService.upsertOpenTaskAppearance({
-        pageId: input.openPageId,
-        actorId: input.actorId,
-        taskItemJson: openTaskItemJson,
+    if (pendingPageMutations) {
+      pendingPageMutations.push({
+        kind: 'upsert-open',
+        input: {
+          pageId: input.openPageId,
+          actorId: input.actorId,
+          taskItemJson: openTaskItemJson,
+        },
       });
-    if (mutationResult.changed) {
-      appearanceMutationCount += mutationResult.appliedUpdateCount;
-      changed = true;
+    } else {
+      const mutationResult =
+        await this.taskPageMutationService.upsertOpenTaskAppearance({
+          pageId: input.openPageId,
+          actorId: input.actorId,
+          taskItemJson: openTaskItemJson,
+        });
+      if (mutationResult.changed) {
+        appearanceMutationCount += mutationResult.appliedUpdateCount;
+        changed = true;
+      }
     }
 
     return { changed, appearanceMutationCount };
@@ -1612,6 +1869,7 @@ export class TaskPageSyncService {
       actorId?: string;
     },
     trx: any,
+    pendingPageMutations?: DeferredPageMutation[],
   ): Promise<{ changed: boolean; appearanceMutationCount: number }> {
     let changed = false;
     let appearanceMutationCount = 0;
@@ -1671,15 +1929,26 @@ export class TaskPageSyncService {
       changed = true;
     }
 
-    const mutationResult =
-      await this.taskPageMutationService.upsertCompletedTaskAppearance({
-        pageId: input.completedPageId,
-        actorId: input.actorId,
-        taskItemJson: completedTaskItemJson,
+    if (pendingPageMutations) {
+      pendingPageMutations.push({
+        kind: 'upsert-completed',
+        input: {
+          pageId: input.completedPageId,
+          actorId: input.actorId,
+          taskItemJson: completedTaskItemJson,
+        },
       });
-    if (mutationResult.changed) {
-      appearanceMutationCount += mutationResult.appliedUpdateCount;
-      changed = true;
+    } else {
+      const mutationResult =
+        await this.taskPageMutationService.upsertCompletedTaskAppearance({
+          pageId: input.completedPageId,
+          actorId: input.actorId,
+          taskItemJson: completedTaskItemJson,
+        });
+      if (mutationResult.changed) {
+        appearanceMutationCount += mutationResult.appliedUpdateCount;
+        changed = true;
+      }
     }
 
     return { changed, appearanceMutationCount };
@@ -1694,6 +1963,7 @@ export class TaskPageSyncService {
       actorId?: string;
     },
     trx: any,
+    pendingPageMutations?: DeferredPageMutation[],
   ): Promise<{ changed: boolean; appearanceMutationCount: number }> {
     let changed = false;
     let appearanceMutationCount = 0;
@@ -1775,19 +2045,31 @@ export class TaskPageSyncService {
         input.task.id,
         input.actorId,
         trx,
+        pendingPageMutations,
       );
       changed = true;
     }
 
-    const mutationResult =
-      await this.taskPageMutationService.upsertAssignedTaskAppearance({
-        pageId: input.target.userPageId,
-        actorId: input.actorId,
-        taskItemJson: assignedTaskItemJson,
+    if (pendingPageMutations) {
+      pendingPageMutations.push({
+        kind: 'upsert-assigned',
+        input: {
+          pageId: input.target.userPageId,
+          actorId: input.actorId,
+          taskItemJson: assignedTaskItemJson,
+        },
       });
-    if (mutationResult.changed) {
-      appearanceMutationCount += mutationResult.appliedUpdateCount;
-      changed = true;
+    } else {
+      const mutationResult =
+        await this.taskPageMutationService.upsertAssignedTaskAppearance({
+          pageId: input.target.userPageId,
+          actorId: input.actorId,
+          taskItemJson: assignedTaskItemJson,
+        });
+      if (mutationResult.changed) {
+        appearanceMutationCount += mutationResult.appliedUpdateCount;
+        changed = true;
+      }
     }
 
     return { changed, appearanceMutationCount };
@@ -1805,8 +2087,9 @@ export class TaskPageSyncService {
     task: ManagedTask,
     actorId: string | undefined,
     trx: any,
+    pendingPageMutations?: DeferredPageMutation[],
   ): Promise<boolean> {
-    await this.unassignTask(task.id, actorId, trx);
+    await this.unassignTask(task.id, actorId, trx, pendingPageMutations);
     await this.managedTaskRepo.update(
       task.id,
       {
@@ -1826,22 +2109,87 @@ export class TaskPageSyncService {
     taskId: string,
     actorId: string | undefined,
     trx: any,
+    pendingPageMutations?: DeferredPageMutation[],
   ): Promise<number> {
-    const mutationResult =
-      await this.taskPageMutationService.removeAssignedTaskAppearances({
-        pageId: appearance.pageId,
-        actorId,
-        managedTaskId: taskId,
-        managedTaskAppearanceId: appearance.id,
+    if (pendingPageMutations) {
+      pendingPageMutations.push({
+        kind: 'remove-assigned',
+        input: {
+          pageId: appearance.pageId,
+          actorId,
+          managedTaskId: taskId,
+          managedTaskAppearanceId: appearance.id,
+        },
+        markRemovedAppearanceIds: [appearance.id],
       });
+    } else {
+      const mutationResult =
+        await this.taskPageMutationService.removeAssignedTaskAppearances({
+          pageId: appearance.pageId,
+          actorId,
+          managedTaskId: taskId,
+          managedTaskAppearanceId: appearance.id,
+        });
+      await this.managedTaskAppearanceRepo.update(
+        appearance.id,
+        { removedAt: new Date() },
+        trx,
+      );
 
-    await this.managedTaskAppearanceRepo.update(
-      appearance.id,
-      { removedAt: new Date() },
-      trx,
-    );
+      return mutationResult.appliedUpdateCount;
+    }
 
-    return mutationResult.appliedUpdateCount;
+    return 0;
+  }
+
+  private async applyDeferredPageMutations(
+    pendingPageMutations: DeferredPageMutation[],
+    result: { changed: boolean; appearanceMutationCount: number },
+  ): Promise<void> {
+    for (const mutation of pendingPageMutations) {
+      let mutationResult;
+      if (mutation.kind === 'upsert-open') {
+        mutationResult =
+          await this.taskPageMutationService.upsertOpenTaskAppearance(
+            mutation.input,
+          );
+      } else if (mutation.kind === 'upsert-assigned') {
+        mutationResult =
+          await this.taskPageMutationService.upsertAssignedTaskAppearance(
+            mutation.input,
+          );
+      } else if (mutation.kind === 'upsert-completed') {
+        mutationResult =
+          await this.taskPageMutationService.upsertCompletedTaskAppearance(
+            mutation.input,
+          );
+      } else if (mutation.kind === 'remove-managed') {
+        mutationResult =
+          await this.taskPageMutationService.removeManagedTaskAppearances(
+            mutation.input,
+          );
+      } else {
+        mutationResult =
+          await this.taskPageMutationService.removeAssignedTaskAppearances(
+            mutation.input,
+          );
+      }
+
+      if (mutationResult.changed) {
+        result.changed = true;
+        result.appearanceMutationCount += mutationResult.appliedUpdateCount;
+      }
+      const markRemovedAppearanceIds =
+        'markRemovedAppearanceIds' in mutation
+          ? mutation.markRemovedAppearanceIds
+          : undefined;
+      for (const appearanceId of markRemovedAppearanceIds ?? []) {
+        await this.managedTaskAppearanceRepo.update(appearanceId, {
+          removedAt: new Date(),
+        });
+        result.changed = true;
+      }
+    }
   }
 
   private buildAssignedTaskItemJson(
